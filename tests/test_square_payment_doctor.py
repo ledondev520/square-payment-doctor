@@ -27,6 +27,8 @@ HEADERS = [
     "Deposit Date",
 ]
 
+CURRENCY_HEADERS = ["Currency"] + HEADERS
+
 
 def _q(value):
     return value.quantize(Decimal("0.01"),
@@ -104,6 +106,10 @@ def make_text(rows, headers=None, delimiter=","):
         writer.writerow([row.get(header, "")
                          for header in headers])
     return buffer.getvalue()
+
+
+def make_currency_text(rows):
+    return make_text(rows, headers=CURRENCY_HEADERS)
 
 
 def audit_text(text, **opt_overrides):
@@ -366,6 +372,32 @@ class ParseTests(unittest.TestCase):
 
 
 class MathTests(unittest.TestCase):
+    def test_mixed_currencies_are_reported_and_summed_separately(self):
+        usd = sale(pay="USD1")
+        usd["Currency"] = "USD"
+        cad = sale(pay="CAD1", gross="30.00")
+        cad["Currency"] = "CAD"
+        _, findings, summary = audit_text(make_currency_text([usd, cad]))
+
+        mixed = [item for item in findings if item.code == "mixed-currency"]
+        self.assertEqual(len(mixed), 1)
+        self.assertIn("CAD x1", mixed[0].message)
+        self.assertIn("USD x1", mixed[0].message)
+        self.assertEqual(summary["per_currency"]["USD"]["rows"], 1)
+        self.assertEqual(summary["per_currency"]["CAD"]["rows"], 1)
+        self.assertEqual(summary["per_currency"]["USD"]["gross_sales"], "20.00")
+        self.assertEqual(summary["per_currency"]["CAD"]["gross_sales"], "30.00")
+
+    def test_currency_column_adds_per_currency_json_block(self):
+        row = sale()
+        row["Currency"] = "USD"
+        _, _, summary = audit_text(make_currency_text([row]))
+        self.assertEqual(summary["per_currency"]["USD"]["net_total"], row["Net Total"])
+
+    def test_missing_currency_column_has_no_per_currency_block(self):
+        _, _, summary = audit_rows([sale()])
+        self.assertNotIn("per_currency", summary)
+
     def test_clean_sale_quiet(self):
         _, findings, _ = audit_rows([sale()])
         self.assertEqual(findings, [])

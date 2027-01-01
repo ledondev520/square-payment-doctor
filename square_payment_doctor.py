@@ -655,6 +655,13 @@ def audit(rows, as_of, opts):
 
     any_location = any(row["location"] for row in rows)
     any_deposit = any(row["deposit_id"] for row in rows)
+    if any(row["has_currency_column"] for row in rows):
+        currency_counts = Counter(row["currency"] or "(blank)" for row in rows)
+        named = {code: count for code, count in currency_counts.items() if code != "(blank)"}
+        if len(named) > 1:
+            detail = ", ".join("%s x%d" % item for item in sorted(named.items()))
+            add("file", "mixed-currency", "warning",
+                "rows use more than one currency (%s); totals are split per currency" % detail)
 
     # Per-row data quality and money math checks.
     for row in rows:
@@ -1370,7 +1377,7 @@ def summarize(rows, findings):
     health = max(0, 100 - (100 * len(errors)
                            + 20 * len(warnings)) // denom)
     by_code = Counter(item.code for item in findings)
-    return {
+    summary = {
         "rows": len(rows),
         "payments": len({
             row["payment_id"] or row["transaction_id"]
@@ -1425,6 +1432,25 @@ def summarize(rows, findings):
         "deposit_batches": deposit_batches,
         "findings_by_code": dict(by_code.most_common()),
     }
+    if any(row["has_currency_column"] for row in rows):
+        groups = defaultdict(list)
+        for row in rows:
+            groups[row["currency"] or "(blank)"].append(row)
+        per_currency = {}
+        for currency, group in sorted(groups.items()):
+            per_currency[currency] = {
+                "rows": len(group),
+                "gross_sales": money_text(_sum_field(group, "gross_sales")),
+                "discounts": money_text(_sum_field(group, "discounts")),
+                "net_sales": money_text(_sum_field(group, "net_sales")),
+                "tax": money_text(_sum_field(group, "tax")),
+                "tips": money_text(_sum_field(group, "tip")),
+                "total_collected": money_text(_sum_field(group, "total_collected")),
+                "fees": money_text(_sum_field(group, "fees")),
+                "net_total": money_text(_sum_field(group, "net_total")),
+            }
+        summary["per_currency"] = per_currency
+    return summary
 
 
 def render_text(summary, findings, opts, as_of):
@@ -1457,6 +1483,11 @@ def render_text(summary, findings, opts, as_of):
         "Fees: %s  Net total: %s  Refunds: %s"
         % (summary["fees"], summary["net_total"],
            summary["refund_total"]))
+    if summary.get("per_currency"):
+        lines.append("Per-currency totals:")
+        for currency, totals in summary["per_currency"].items():
+            lines.append("  %s: gross %s  fees %s  net total %s" % (
+                currency, totals["gross_sales"], totals["fees"], totals["net_total"]))
     if summary["fee_share_percent"] is not None:
         lines.append(
             "Fee share: %.1f%% of total collected on "
